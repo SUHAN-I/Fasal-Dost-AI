@@ -1,84 +1,42 @@
-"""Visible progress and provider feedback for the Fasal Dost workflow."""
-
-from __future__ import annotations
-
+"""Actual pipeline progress; technical provider traces are collapsed by default."""
 import html
-
 import streamlit as st
+from ui.layout import tr
 
-
-_STATUS = {
-    "done": ("✓", "Done", "fd-badge-green"),
-    "active": ("●", "In progress", "fd-badge-green"),
-    "skipped": ("–", "Skipped", "fd-badge-neutral"),
-    "fallback": ("↪", "Fallback used", "fd-badge-amber"),
-    "error": ("!", "Needs attention", "fd-badge-red"),
+AGENTS = [("Vision Agent", "Tasveer ki jaanch"), ("Weather Agent", "Mausam ki jaanch"), ("Treatment Agent", "Mashwara")]
+STATUS = {
+    "waiting": ("Waiting", "Intezaar", ""),
+    "active": ("Running", "Jari hai", "fd-green"),
+    "done": ("Complete", "Mukammal", "fd-green"),
+    "skipped": ("Skipped", "Zaroorat nahin", ""),
+    "fallback": ("Fallback used", "Mutabadil istemal", "fd-amber"),
+    "error": ("Error", "Masla", "fd-red"),
 }
 
 
-def render_agent_panel(steps: list[dict], expanded: bool = False) -> None:
-    """Render agent states in a single accessible Streamlit status panel."""
-    if not steps:
-        return
+def initial_steps() -> list:
+    return [{"agent": name, "status": "waiting", "provider": "", "detail": ""} for name, _ in AGENTS]
 
-    clean_steps = []
-    for item in steps:
-        if not isinstance(item, dict):
-            continue
-        status = str(item.get("status", "skipped")).lower()
-        if status not in _STATUS:
-            status = "skipped"
-        icon, label, badge_class = _STATUS[status]
-        clean_steps.append(
-            {
-                "agent": html.escape(str(item.get("agent", "Agent"))),
-                "status": status,
-                "status_label": label,
-                "icon": icon,
-                "badge_class": badge_class,
-                "provider": html.escape(str(item.get("provider") or "Not specified")),
-                "detail": html.escape(str(item.get("detail") or "No additional details.")),
-            }
-        )
 
-    if not clean_steps:
-        return
+def render_agent_panel(steps: list[dict], language: str, target=None) -> None:
+    steps = steps or initial_steps()
+    t = lambda en, ur: tr(language, en, ur)
+    parts = []
+    for i, step in enumerate(steps[:3]):
+        name = t(*AGENTS[i])
+        en, ur, color = STATUS.get(step.get("status"), STATUS["waiting"])
+        parts.append(f'<div class="fd-agent"><strong>{html.escape(name)}</strong><span class="fd-pill {color}">{html.escape(t(en,ur))}</span></div>')
+    (target if target is not None else st).html('<div class="fd-agent-grid" role="status" aria-live="polite">'+''.join(parts)+'</div>')
 
-    statuses = [step["status"] for step in clean_steps]
-    if "error" in statuses:
-        overall_state = "error"
-        overall_label = "Some steps need attention"
-    elif "active" in statuses:
-        overall_state = "running"
-        overall_label = "Fasal Dost is working through the analysis"
-    else:
-        overall_state = "complete"
-        overall_label = "Analysis workflow update"
 
-    status_box = st.status(
-        overall_label,
-        expanded=expanded,
-        state=overall_state,
-        width="stretch",
-    )
-    status_box.markdown(
-        '<div class="fd-overline" style="margin-bottom:.65rem">Processing trail</div>',
-        unsafe_allow_html=True,
-    )
-
-    for step in clean_steps:
-        live_dot = '<span class="fd-live-dot" aria-hidden="true"></span>' if step["status"] == "active" else ""
-        row = f"""
-        <div style="display:flex;align-items:flex-start;gap:.7rem;padding:.65rem 0;border-bottom:1px solid #E7ECE5">
-          <div style="width:1.65rem;height:1.65rem;flex:0 0 1.65rem;border-radius:50%;display:grid;place-items:center;background:#F0F5EF;color:#245B46;font-weight:900">{step['icon']}</div>
-          <div style="flex:1;min-width:0">
-            <div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap">
-              <strong style="color:#21342B;font-size:.88rem">{live_dot}{step['agent']}</strong>
-              <span class="fd-badge {step['badge_class']}">{step['status_label']}</span>
-            </div>
-            <div style="font-size:.75rem;color:#65756C;margin-top:.18rem">Provider: {step['provider']}</div>
-            <div style="font-size:.79rem;color:#405449;margin-top:.22rem">{step['detail']}</div>
-          </div>
-        </div>
-        """
-        status_box.markdown(row, unsafe_allow_html=True)
+def render_technical_panel(result: dict | None, steps: list, stats: dict, language: str) -> None:
+    with st.expander(tr(language, "Technical details & API activity", "Technical maloomat aur API activity")):
+        st.caption("Session API attempts (weather may be cached separately).")
+        st.write({"Groq": stats.get("groq_calls",0), "Roboflow": stats.get("roboflow_calls",0),
+                  "OpenRouter": stats.get("openrouter_calls",0), "Cached / skipped": stats.get("cached_or_skipped",0)})
+        for step in steps:
+            st.write(f"{step.get('agent','Agent')}: {step.get('provider','Not recorded') or 'Not recorded'} — {step.get('detail','')}")
+        if result:
+            logs = result.get("failover_log", [])
+            if logs:
+                st.code("\n".join(str(x) for x in logs), language=None, wrap_lines=True)
