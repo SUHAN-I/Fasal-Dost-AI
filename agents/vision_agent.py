@@ -1,6 +1,6 @@
 """Vision agent: sequential failover, ONE model at a time, 7s timeout.
 
-Groq vision first; existing crop-specific Roboflow and OpenRouter models remain fallbacks.
+Order: crop-specific Roboflow models -> OpenRouter vision fallbacks -> Groq vision fallback.
 Blank API keys are skipped. Every skip/failure is recorded in failover_log.
 """
 
@@ -142,7 +142,7 @@ def _call_roboflow(model_id: str, image_b64: str, api_key: str, crop: str):
 
 
 # ---------------------------------------------------------------------------
-# OpenRouter (open-weight vision fallback)
+# OpenRouter / Groq (open-weight vision fallbacks)
 # ---------------------------------------------------------------------------
 def _vision_prompt(crop: str) -> str:
     keys = _allowed_keys(crop) + ["unknown_disease"]
@@ -206,7 +206,11 @@ def _call_openrouter_vision(model: str, image_b64: str, api_key: str, crop: str,
 
     raw_key = parsed.get("disease_key", "")
     disease_key = _constrain_key(normalize_label(raw_key, crop), crop)
-    confidence = max(0, min(100, int(round(_to_float(parsed.get("confidence", 0))))))
+    raw_conf = _to_float(parsed.get("confidence", 0))
+    if 0.0 < raw_conf < 1.0:
+        confidence = _to_percent(raw_conf)
+    else:
+        confidence = max(0, min(100, int(round(raw_conf))))
     return disease_key, confidence
 
 
@@ -264,16 +268,24 @@ def analyze_image(image_bytes: bytes, crop: str) -> dict:
             "None (image could not be read)", failover_log, calls,
         )
 
-    # Build ordered attempt list: Roboflow models for the crop, then OpenRouter models.
-    attempts = [("groq", get_secret("GROQ_VISION_MODEL") or GROQ_VISION_MODEL)]
+    # Ordered attempt list: Roboflow (crop-specific) -> OpenRouter -> Groq fallback.
+    attempts = []
     for model in ROBOFLOW_MODELS.get(crop, []):
         attempts.append(("roboflow", model["model_id"]))
     for model_name in OPENROUTER_VISION_MODELS:
         attempts.append(("openrouter", model_name))
+    groq_model = get_secret("GROQ_VISION_MODEL") or GROQ_VISION_MODEL
+    if groq_model:
+        attempts.append(("groq", groq_model))
+
+    provider_names = {"roboflow": "Roboflow", "openrouter": "OpenRouter", "groq": "Groq"}
+    secret_keys = {"roboflow": SECRET_ROBOFLOW, "openrouter": SECRET_OPENROUTER, "groq": SECRET_GROQ}
 
     for provider, model_name in attempts:
-        label = f"{ {'roboflow':'Roboflow','openrouter':'OpenRouter','groq':'Groq'}[provider]} {model_name}"
-        api_key = get_secret({"roboflow": SECRET_ROBOFLOW, "openrouter": SECRET_OPENROUTER, "groq": SECRET_GROQ}[provider])
+        if not model_name:
+            continue
+        label = f"{provider_names[provider]} {model_name}"
+        api_key = get_secret(secret_keys[provider])
 
         if not api_key:
             failover_log.append(f"Skipped {label}: API key is blank.")
