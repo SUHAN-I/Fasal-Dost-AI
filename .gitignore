@@ -1,0 +1,10 @@
+# Python and local development
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.pytest_cache/
+artifacts/
+# Commit the native theme configuration, never API credentials.
+.streamlit/secrets.toml

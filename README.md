@@ -1,88 +1,96 @@
 # Fasal Dost AI 🌾
 
-AI crop-disease helper for Pakistani farmers (Wheat and Tomato). Upload a leaf photo, get a diagnosis,
-tomorrow's rain check for spray timing, and simple advice in **English or Roman Urdu**.
+A mobile-first agricultural advisory assistant for Pakistani wheat and tomato farmers. Upload a leaf photo, choose the crop and farm coordinates, and get a possible diagnosis, a tomorrow-rain check, and practical English or Roman Urdu guidance.
 
-Built as a cloud-only hackathon MVP: no local setup, deployed straight from GitHub to Streamlit Community Cloud.
+## Run locally
 
-## 3-Agent Flow
+Use Python 3.11 or 3.12. From the repository root:
 
-1. **Vision Agent**: identifies the disease (Roboflow models first, open-weight OpenRouter vision models as backup).
-2. **Weather Agent**: checks tomorrow's rain (Open-Meteo) and tells the farmer when to spray or wait.
-3. **Treatment Agent**: loads grounded advice from `data/treatment_cards.json`, optionally polished by a text LLM.
-
-### Demo script (about 2 minutes)
-1. Open the app and choose the demo case **wheat_yellow_rust**, then click **Analyze**. It loads instantly with 0 API calls.
-2. Open the **Agent Panel** to show the three agents and their providers.
-3. Toggle **English <-> Roman Urdu**. The result switches with no new Vision call.
-4. Choose **tomato_early_blight**. It shows rain tomorrow, so spraying is delayed.
-5. Choose **healthy_leaf**. It shows "No spray recommended" and skips weather and text LLMs.
-6. (Live) Upload a real leaf photo, pick a crop and city, and click Analyze. Check the failover log in the Agent Panel.
-
-## Folder Structure
-
-```
-main.py
-config.py
-requirements.txt
-.gitignore
-README.md
-utils/   image_utils.py, json_utils.py
-agents/  vision_agent.py, weather_agent.py, treatment_agent.py
-ui/      styles.py, layout.py, agent_panel.py, result_card.py
-data/    cities.json, treatment_cards.json, demo_cases.json
+```bash
+python -m venv .venv
+# macOS/Linux
+source .venv/bin/activate
+# Windows PowerShell (instead of the command above): .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m streamlit run main.py
 ```
 
-`requirements.txt` is intentionally tiny: `streamlit`, `requests`, `Pillow`. All APIs are called with plain `requests`.
+Open the URL printed by Streamlit (normally `http://localhost:8501`). Demo mode needs no API keys. Use the top-right **⋮ menu → System / Light / Dark**. This is Streamlit's actual theme selector: native widgets and the responsive report use the same theme, and the browser remembers the selection across reloads. No fake theme toggle or JavaScript theme hack.
 
-## Deploy: GitHub + Streamlit Community Cloud
+### Local and Streamlit Cloud secrets
 
-1. Create a new GitHub repository and push every file above (keep the folder structure exactly).
-2. Go to <https://share.streamlit.io> and sign in with GitHub.
-3. Click **Create app** -> **Deploy a public app from GitHub**.
-4. Choose your repository and branch, and set **Main file path** to `main.py`.
-5. Open **Advanced settings** -> **Secrets** and paste the template below with your real keys.
-6. Click **Deploy**. Later changes pushed to GitHub redeploy automatically.
-
-### Secrets template (Streamlit Cloud -> App settings -> Secrets)
+Create `.streamlit/secrets.toml` locally (ignored by Git), or enter the values in Streamlit Community Cloud's **Settings → Secrets**. Only enable providers you have credentials for. The example values below are empty on purpose.
 
 ```toml
-ROBOFLOW_API_KEY = "your-roboflow-key"
-OPENROUTER_API_KEY = "your-openrouter-key"
-GROQ_API_KEY = "your-groq-key"
+GROQ_API_KEY = ""
+ROBOFLOW_API_KEY = ""
+OPENROUTER_API_KEY = ""
+# Optional: override the default Groq vision model with a verified image-capable model.
+GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
 ```
 
-- Keys are read only through `config.get_secret()` (wrapping `st.secrets`). There is no `.env`, no `python-dotenv`, and no `os.getenv`.
-- A blank or missing key is simply skipped by the failover chain. The app still works in Demo Mode with no keys at all.
-- Never commit real keys. `.streamlit/secrets.toml` is in `.gitignore`.
+Never paste real keys into Git, logs, issues, screenshots, or source code. Leaf images submitted for live analysis are sent to configured vision providers; the chosen coordinates are sent to Open-Meteo for weather. Demo leaves are synthetic result fixtures only; no image or API request is sent in demo mode.
 
-## Sequential Failover (one model at a time, 7s timeout)
+## Glassmorphism UI
+
+The redesign uses theme-aware frosted surfaces, a compact agricultural hero, native inputs, a responsive Bento report that prioritizes the diagnosis, weather and recommended actions, and real AI-agent progress. The native System/Light/Dark selector remains available. CSS gradients and local styling require no third-party assets, fonts or UI dependencies.
+
+## User workflow
+
+1. Choose **Live photo** or one of three prepared demos (wheat rust, tomato early blight, healthy wheat leaf).
+2. For live mode, upload a clear still JPG/PNG/WEBP (12 MB, at least 128 px per side, at most 25 megapixels), choose Wheat or Tomato and select a predefined city or enter farm/village coordinates. The approximate coordinate range is validated; boundaries are not geocoded.
+3. Select English or Roman Urdu and optionally disable AI wording refinement under Advanced options.
+4. Analyze. The Vision, Weather and Treatment agents show real processing, completion, skipped and fallback states. The report identifies the analyzed crop and location and is invalidated when inputs change.
+5. Review the likely condition, model-reported score, available weather, steps, prevention, spray guidance and cost only if documented. Download a plain-text summary. Provider details and call counts appear in a collapsed technical panel.
+
+## Architecture
+
+`main.py` orchestrates Python + Streamlit. `ui/` handles layout, visual design, report and progress. `agents/` implements the three original agents. `utils/` handles defensive image and JSON processing. `config.py` retains supported label mappings, model selection, timeouts and safety thresholds. `data/` contains city shortcuts, bilingual conservative guidance and clearly illustrative offline demo fixtures.
+
+### Sequential failover
 
 | Agent | Order |
 |---|---|
-| Vision (Wheat) | Roboflow `wheat-leaf-disease-detection/3` -> Roboflow `wheat-plant-diseases-tymqc/6` -> OpenRouter `nvidia/nemotron-3.5-super-vl:free` -> OpenRouter `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` |
-| Vision (Tomato) | Roboflow `plant-diseases-detection-weh7m/4` -> OpenRouter `nvidia/nemotron-3.5-super-vl:free` -> OpenRouter `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` |
-| Weather | Open-Meteo (5s timeout, cached 30 min) -> offline generic advice |
-| Treatment | Groq `openai/gpt-oss-20b` -> Groq `openai/gpt-oss-120b` -> Groq `qwen/qwen3.8-27b` -> OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` -> OpenRouter `nvidia/nemotron-3.5-lightning:free` -> local `treatment_cards.json` |
+| Vision | Groq `qwen/qwen3.8-27b` first → configured crop-specific Roboflow models → configured OpenRouter vision models. One provider/model at a time. |
+| Weather | Open-Meteo (5-second timeout, cached 30 minutes) → unavailable status and conservative advice. |
+| Treatment | Local bilingual guidance cards → optional Groq text refinement → configured OpenRouter text fallbacks → original local cards. |
 
-Every skip or failure is recorded in the failover log shown in the Agent Panel.
+Existing model IDs and timeouts remain in `config.py`; provider availability is not guaranteed and should be tested with actual keys. The native Streamlit theme config is in `.streamlit/config.toml`. `ui/styles.py` uses scoped CSS, native theme foreground inheritance and labelled status colors.
 
-## Safety and Quota Gates
+### Trust and limitations
 
-- **Demo Mode**: loads from `data/demo_cases.json` with 0 API calls.
-- **Confidence below 60%**: asks for a clearer photo and skips treatment and weather spray advice.
-- **Healthy leaf**: skips all text LLMs and shows "No spray recommended".
-- **No re-calls**: the diagnosis is stored in `st.session_state["last_result"]`, so switching language never calls Vision again.
-- **LLM cache and cooldown**: polished text is cached per `(disease, rain, weather status, language)`. An HTTP 429 puts that model on cooldown (using `Retry-After`).
-- **No invented products or doses**: advice never names pesticide brands or gives dosages. LLM output containing numeric doses is rejected.
-- Every advice block says: *Follow the product label and confirm with a local agriculture officer.*
-- Costs are labeled as **estimated PKR per acre** ranges.
+- The app covers the repository's existing five wheat classes (rust, Septoria, barley yellow dwarf, powdery mildew, healthy) and four tomato classes (early blight, bacterial spot, leaf mold, healthy), plus unknown. This is not a comprehensive global disease classifier.
+- A model-reported score is **not** calibrated diagnostic accuracy. Below 60, unknown, or failed vision results receive no treatment or spray recommendation. A healthy assessment skips weather and text LLM calls; the local monitoring advice remains available.
+- Live severity is not measured by this pipeline; the UI shows **not assessed** rather than fabricating field severity. Demo categories, scores and rain values are illustrative, not measured results.
+- Rain guidance is conditional on confirmed treatment, and missing forecasts are never interpreted as zero rain. Weather timing remains deterministic even when the optional LLM rewrites action wording.
+- The team added guidance cards and demo fixtures during the redesign; the final version preserves those entries, adds bilingual symptom/prevention labels, and fixes the invalid demo JSON wrapper. General extension background references are in `data/treatment_cards.json`. These are not locally approved pesticide treatment plans. Obtain review from an agriculture officer in Pakistan before real-farm deployment. The team’s existing PKR estimates are retained in JSON for review, but hidden in the UI unless a reliable dated `cost_source` is provided.
+- The native theme preference persists in browser settings. Refresh may clear the current analysis and input session; no account or farmer history is implemented.
 
-## Credits
+## Quality assurance
 
-- Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-- Disease detection models hosted on Roboflow Universe; open-weight fallbacks served through OpenRouter; text models served through Groq and OpenRouter.
+```bash
+python -m compileall -q .
+python -m unittest discover -s tests -p 'test_*.py' -v
+```
 
-## Disclaimer
+Optional real-browser checks (development-only dependency):
 
-Fasal Dost AI gives AI-assisted guidance only. It is not a lab diagnosis. Follow the product label and confirm with a local agriculture officer.
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+# Terminal 1:
+python -m streamlit run main.py --server.port 8502
+# Terminal 2:
+python tests/browser_smoke.py
+```
+
+Provide `FD_CHROMIUM` if a specific existing Chromium executable is needed. Browser test screenshots go to the ignored `artifacts/` directory. See `GLASS_UI_QA.md` for the current redesign's checks and limitations. `QA_REPORT.md` is the supplied historical baseline report.
+
+## Deploy to Streamlit Community Cloud
+
+1. Review the changes on a feature branch and open a pull request to `main`.
+2. On <https://share.streamlit.io>, choose the GitHub repository, branch and **Main file path: `main.py`**.
+3. Add the real secrets in Advanced settings/Secrets; deploy. Restart the app if a theme configuration edit does not take effect automatically.
+4. Validate both themes, all demos, and live provider calls with test credentials before merging or deploying to a real farmer audience.
+
+Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0). AI-assisted guidance is not a laboratory diagnosis. Always follow the product label and confirm with a local agriculture officer.
