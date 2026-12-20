@@ -1,0 +1,22 @@
+# Native Streamlit themes; System preference remains available in the app menu.
+[theme]
+primaryColor = "#166534"
+backgroundColor = "#F5F7F2"
+secondaryBackgroundColor = "#E7EFE6"
+textColor = "#18372A"
+font = "sans serif"
+baseRadius = "0.85rem"
+buttonRadius = "0.85rem"
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#166534"
+backgroundColor = "#F5F7F2"
+secondaryBackgroundColor = "#E7EFE6"
+textColor = "#18372A"
+
+[theme.dark]
+primaryColor = "#75CB97"
+backgroundColor = "#0B1410"
+secondaryBackgroundColor = "#172820"
+textColor = "#E9F4EB"
