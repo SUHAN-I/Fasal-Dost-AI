@@ -15,7 +15,6 @@ from agents.weather_agent import get_weather_advice
 from config import (
     CITIES_PATH,
     DEMO_CASES_PATH,
-    OPEN_METEO_CREDIT,
     REQUIRED_LABEL_SENTENCE_EN,
 )
 from ui.agent_panel import initial_steps, render_agent_panel, render_technical_panel
@@ -66,6 +65,8 @@ def init_state() -> None:
         st.session_state["last_steps"] = []
     if "last_context" not in st.session_state:
         st.session_state["last_context"] = None
+    if "last_signature" not in st.session_state:
+        st.session_state["last_signature"] = None
     if not isinstance(st.session_state.get("llm_cache"), dict):
         st.session_state["llm_cache"] = {}
     if not isinstance(st.session_state.get("groq_cooldown_until"), dict):
@@ -176,9 +177,7 @@ def refresh_summaries(result: dict) -> None:
 # Agent panel steps
 # ---------------------------------------------------------------------------
 def build_demo_steps(result: dict) -> list:
-    skipped = bool(
-        result.get("is_healthy") or result.get("needs_clearer_photo") or result.get("api_failed")
-    )
+    skipped = not result.get("weather_called", not text_llm_skipped(result))
     return [
         {
             "agent": "Vision Agent",
@@ -281,6 +280,12 @@ def load_demo(demo_id: str) -> None:
         return
     result = copy.deepcopy(case)
     result["mode"] = "demo"
+    has_demo_weather = (
+        not text_llm_skipped(result)
+        and result.get("rain_probability") is not None
+        and result.get("rain_mm") is not None
+    )
+    result["weather_called"] = bool(has_demo_weather)
     refresh_summaries(result)
     st.session_state["last_result"] = result
     st.session_state["last_context"] = None
@@ -301,14 +306,23 @@ def find_city(cities: list, name: str) -> dict:
 def run_live_analysis(uploaded_bytes: bytes, crop: str, city: dict, language: str,
                       use_llm_polish: bool, progress=None) -> None:
     steps = initial_steps()
+
     def update(index, status):
         steps[index]["status"] = status
         st.session_state["last_steps"] = copy.deepcopy(steps)
         if progress is not None:
             render_agent_panel(steps, language, progress)
+
     update(0, "active")
     vision = analyze_image(uploaded_bytes, crop)
-    update(0, "error" if vision.get("api_failed") else "fallback" if any(x.startswith(("Failed", "Skipped")) for x in vision.get("failover_log", [])) else "done")
+    update(
+        0,
+        "error"
+        if vision.get("api_failed")
+        else "fallback"
+        if any(x.startswith(("Failed", "Skipped")) for x in vision.get("failover_log", []))
+        else "done",
+    )
     add_calls(vision.get("calls"))
 
     weather = {}
@@ -458,6 +472,12 @@ def main() -> None:
                 load_demo(controls["demo_case_id"])
             elif controls.get("uploaded_bytes") and city:
                 run_live_analysis(controls["uploaded_bytes"], controls["crop"], city, language, polish, progress)
+            else:
+                st.warning(tr(
+                    language,
+                    "Please upload a leaf photo or pick a demo, then click Analyze.",
+                    "Pehle patte ki tasveer upload karein ya demo chunein, phir check karein.",
+                ))
         except Exception:
             steps = st.session_state.get("last_steps", initial_steps())
             for step in steps:
@@ -466,12 +486,12 @@ def main() -> None:
                 elif step["status"] == "waiting":
                     step["status"] = "skipped"
             st.session_state["last_steps"] = steps
-            st.error(tr(language,"Analysis failed. Please try again or use Demo Mode.","Jaanch nakam hui. Dobara koshish karein ya Demo Mode istemal karein."))
+            st.error(tr(language, "Analysis failed. Please try again or use Demo Mode.", "Jaanch nakam hui. Dobara koshish karein ya Demo Mode istemal karein."))
     result = st.session_state.get("last_result")
     stale = st.session_state.get("last_signature") != signature
     if isinstance(result, dict) and stale:
         render_agent_panel(initial_steps(), language, progress)
-        st.info(tr(language,"Inputs changed. Analyze again to see a report for the new selection.","Inputs badal gaye hain. Nayi report ke liye dobara jaanch karein."))
+        st.info(tr(language, "Inputs changed. Analyze again to see a report for the new selection.", "Inputs badal gaye hain. Nayi report ke liye dobara jaanch karein."))
     elif isinstance(result, dict):
         refresh_language(language, polish)
         render_agent_panel(st.session_state.get("last_steps", []), language, progress)
