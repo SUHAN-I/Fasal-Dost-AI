@@ -12,14 +12,9 @@ import streamlit as st
 from agents.treatment_agent import REQUIRED_LABEL_SENTENCE_UR, get_card, get_treatment
 from agents.vision_agent import analyze_image
 from agents.weather_agent import get_weather_advice
-from config import (
-    CITIES_PATH,
-    DEMO_CASES_PATH,
-    OPEN_METEO_CREDIT,
-    REQUIRED_LABEL_SENTENCE_EN,
-)
-from ui.agent_panel import render_agent_panel
-from ui.layout import render_controls, render_header, render_sidebar_stats
+from config import CITIES_PATH, DEMO_CASES_PATH, REQUIRED_LABEL_SENTENCE_EN
+from ui.agent_panel import initial_steps, render_agent_panel, render_technical_panel
+from ui.layout import render_controls, render_header, tr
 from ui.result_card import render_footer, render_result_card
 from ui.styles import inject_styles
 from utils.json_utils import load_json_file
@@ -66,6 +61,8 @@ def init_state() -> None:
         st.session_state["last_steps"] = []
     if "last_context" not in st.session_state:
         st.session_state["last_context"] = None
+    if "last_signature" not in st.session_state:
+        st.session_state["last_signature"] = None
     if not isinstance(st.session_state.get("llm_cache"), dict):
         st.session_state["llm_cache"] = {}
     if not isinstance(st.session_state.get("groq_cooldown_until"), dict):
@@ -120,6 +117,7 @@ def build_summaries(result: dict) -> tuple:
     city = result.get("city", "")
     confidence = result.get("confidence", 0)
     severity = result.get("severity", "")
+    is_demo = result.get("mode") == "demo"
 
     if result.get("api_failed"):
         en = (
@@ -130,38 +128,44 @@ def build_summaries(result: dict) -> tuple:
             f"{city} mein {crop_ur} ka tajziya mukammal nahi ho saka. "
             "Baad mein dobara koshish karein ya Demo Mode istemal karein."
         )
-    elif result.get("needs_clearer_photo"):
+    elif result.get("needs_clearer_photo") or result.get("disease_key") == "unknown_disease":
         en = (
-            f"{crop} in {city}: confidence is only {confidence}%. Please upload a clearer, "
-            "close-up photo of one leaf in daylight. No treatment or spray advice is given "
-            "for an unclear photo."
+            f"{crop} in {city}: no reliable diagnosis (model score {confidence}/100). "
+            "Please upload a clearer, close-up photo of one leaf in daylight. "
+            "No treatment or spray advice is given for an unclear photo."
         )
         ur = (
-            f"{city} mein {crop_ur}: yaqeen sirf {confidence}% hai. Din ki roshni mein ek "
-            "patte ki ziyada saaf, qareeb se tasveer dein. Dhundli tasveer par ilaaj ya "
-            "spray ka mashwara nahi diya jata."
+            f"{city} mein {crop_ur}: model score {confidence}/100 hai; tashkhees bharosaymand nahi. "
+            "Din ki roshni mein ek patte ki ziyada saaf, qareeb se tasveer dein. "
+            "Dhundli tasveer par ilaaj ya spray ka mashwara nahi diya jata."
         )
     elif result.get("is_healthy"):
         en = (
-            f"{crop} in {city}: Healthy leaf ({confidence}% confidence). "
+            f"{crop} in {city}: Healthy leaf (model score {confidence}/100). "
             f"No spray recommended. {REQUIRED_LABEL_SENTENCE_EN}"
         )
         ur = (
-            f"{city} mein {crop_ur}: Patta sehatmand hai ({confidence}% yaqeen). "
+            f"{city} mein {crop_ur}: Patta sehatmand hai (model score {confidence}/100). "
             f"Spray ki zaroorat nahi. {REQUIRED_LABEL_SENTENCE_UR}"
         )
     else:
         name_ur = get_card(result.get("disease_key", "")).get(
             "disease_name_ur", result.get("disease_name", "")
         )
+        # Live severity is only a card default (not measured), so only demos mention it.
+        sev_en = f", severity: {severity}" if is_demo else ""
+        sev_ur = f", shiddat: {severity}" if is_demo else ""
         en = (
             f"{crop} in {city}: {result.get('disease_name', '')} detected "
-            f"({confidence}% confidence, {severity}). {result.get('spray_advice_en', '')}"
+            f"(model score {confidence}/100{sev_en}). {result.get('spray_advice_en', '')}"
         )
         ur = (
-            f"{city} mein {crop_ur}: {name_ur} mili ({confidence}% yaqeen, {severity}). "
+            f"{city} mein {crop_ur}: {name_ur} mili (model score {confidence}/100{sev_ur}). "
             f"{result.get('spray_advice_ur', '')}"
         )
+    if is_demo:
+        en = "Illustrative demo - not live. " + en
+        ur = "Misaali demo - live nahin. " + ur
     return en.strip(), ur.strip()
 
 
@@ -181,7 +185,8 @@ def build_demo_steps(result: dict) -> list:
             "agent": "Vision Agent",
             "status": "done",
             "provider": "Demo data (0 API calls)",
-            "detail": f"{result.get('disease_name', '')} at {result.get('confidence', 0)}% (from demo_cases.json).",
+            "detail": f"{result.get('disease_name', '')}, model score "
+            f"{result.get('confidence', 0)}/100 (from demo_cases.json).",
         },
         {
             "agent": "Weather Agent",
@@ -196,7 +201,7 @@ def build_demo_steps(result: dict) -> list:
         },
         {
             "agent": "Treatment Agent",
-            "status": "skipped" if skipped else "done",
+            "status": "done",
             "provider": "Local treatment_cards.json",
             "detail": "No text LLM calls in Demo Mode.",
         },
@@ -214,11 +219,11 @@ def build_live_steps(result: dict, ctx: dict) -> list:
     else:
         had_trouble = any(line.startswith(("Failed", "Skipped")) for line in vision_log)
         v_status = "fallback" if had_trouble else "done"
-        v_detail = f"{result.get('disease_name', '')} at {result.get('confidence', 0)}%."
+        v_detail = f"{result.get('disease_name', '')}, model score {result.get('confidence', 0)}/100."
         if had_trouble:
             v_detail += " An earlier model was skipped or failed."
         if result.get("needs_clearer_photo"):
-            v_detail += " Confidence is below 60%: clearer photo needed."
+            v_detail += " Score is below 60: clearer photo needed."
 
     # Weather
     if not ctx.get("weather_called"):
@@ -236,8 +241,8 @@ def build_live_steps(result: dict, ctx: dict) -> list:
 
     # Treatment
     if text_llm_skipped(result):
-        t_status, t_provider = "skipped", "Local treatment_cards.json"
-        t_detail = "Text LLMs skipped for this diagnosis."
+        t_status, t_provider = "done", "Local treatment_cards.json"
+        t_detail = "Local safety guidance prepared; text LLMs skipped for this diagnosis."
     else:
         t_provider = result.get("treatment_provider", "Local treatment_cards.json")
         if str(t_provider).startswith("Local"):
@@ -278,6 +283,8 @@ def load_demo(demo_id: str) -> None:
         return
     result = copy.deepcopy(case)
     result["mode"] = "demo"
+    # The result card only shows the (fixed) demo forecast when this is True.
+    result["weather_called"] = not text_llm_skipped(result)
     refresh_summaries(result)
     st.session_state["last_result"] = result
     st.session_state["last_context"] = None
@@ -288,25 +295,33 @@ def load_demo(demo_id: str) -> None:
 # ---------------------------------------------------------------------------
 # Live pipeline: Vision -> Weather -> Treatment
 # ---------------------------------------------------------------------------
-def find_city(cities: list, name: str) -> dict:
-    for city in cities:
-        if city.get("name") == name:
-            return city
-    return cities[0]
-
-
 def run_live_analysis(uploaded_bytes: bytes, crop: str, city: dict, language: str,
-                      use_llm_polish: bool) -> None:
-    with st.spinner("Vision Agent is analyzing your photo..."):
-        vision = analyze_image(uploaded_bytes, crop)
+                      use_llm_polish: bool, progress=None) -> None:
+    steps = initial_steps()
+
+    def update(index: int, status: str) -> None:
+        steps[index]["status"] = status
+        st.session_state["last_steps"] = copy.deepcopy(steps)
+        if progress is not None:
+            render_agent_panel(steps, language, progress)
+
+    # 1) Vision
+    update(0, "active")
+    vision = analyze_image(uploaded_bytes, crop)
+    had_trouble = any(
+        str(line).startswith(("Failed", "Skipped")) for line in vision.get("failover_log", [])
+    )
+    update(0, "error" if vision.get("api_failed") else "fallback" if had_trouble else "done")
     add_calls(vision.get("calls"))
 
+    # 2) Weather (only for confident, non-healthy, known diseases)
     weather = {}
     weather_called = not weather_skipped(vision)
     weather_log = []
     if weather_called:
-        with st.spinner("Weather Agent is checking tomorrow's forecast..."):
-            weather = get_weather_advice(float(city["lat"]), float(city["lon"]))
+        update(1, "active")
+        weather = get_weather_advice(float(city["lat"]), float(city["lon"]))
+        update(1, "fallback" if weather.get("weather_unavailable") else "done")
         if weather.get("weather_unavailable"):
             weather_log.append("Open-Meteo unavailable: offline fallback advice used.")
         else:
@@ -315,15 +330,18 @@ def run_live_analysis(uploaded_bytes: bytes, crop: str, city: dict, language: st
                 f"{weather.get('rain_mm', 0.0)} mm tomorrow."
             )
     else:
+        update(1, "skipped")
         weather_log.append("Skipped: no spray advice for healthy, unclear, failed, or unknown results.")
         add_skipped(1)
 
-    with st.spinner("Treatment Agent is preparing advice..."):
-        treatment = get_treatment(vision, weather, language, use_llm_polish)
+    # 3) Treatment
+    update(2, "active")
+    treatment = get_treatment(vision, weather, language, use_llm_polish)
     add_calls(treatment.get("calls"))
     if text_llm_skipped(vision) or treatment.get("cache_hit"):
         add_skipped(1)
 
+    key = (language, bool(use_llm_polish))
     ctx = {
         "vision": vision,
         "weather": weather,
@@ -333,7 +351,8 @@ def run_live_analysis(uploaded_bytes: bytes, crop: str, city: dict, language: st
         "treatment_logs": [
             f"Treatment ({language}): {line}" for line in treatment.get("failover_log", [])
         ],
-        "attempted": {(language, bool(use_llm_polish))},
+        "outputs": {key: treatment},
+        "active_output": key,
         "polish_requested": bool(use_llm_polish),
     }
 
@@ -350,6 +369,7 @@ def run_live_analysis(uploaded_bytes: bytes, crop: str, city: dict, language: st
         "needs_clearer_photo": bool(vision.get("needs_clearer_photo")),
         "api_failed": bool(vision.get("api_failed")),
         "error_message": vision.get("error_message", ""),
+        "weather_called": weather_called,
         "rain_tomorrow": bool(weather.get("rain_tomorrow", False)),
         "rain_probability": int(weather.get("rain_probability", 0)),
         "rain_mm": float(weather.get("rain_mm", 0.0)),
@@ -372,13 +392,16 @@ def run_live_analysis(uploaded_bytes: bytes, crop: str, city: dict, language: st
     st.session_state["last_result"] = result
     st.session_state["last_context"] = ctx
     st.session_state["last_steps"] = build_live_steps(result, ctx)
+    if progress is not None:
+        render_agent_panel(st.session_state["last_steps"], language, progress)
 
 
 def refresh_language(language: str, use_llm_polish: bool) -> None:
     """Language/polish toggle on a live result. NEVER calls Vision or Weather.
 
     Only the active language's text may be polished (once per language/polish combo);
-    the other language stays populated from the earlier result.
+    the other language stays populated from the earlier result. Re-selecting a combo
+    that was already produced re-applies it with zero new calls.
     """
     result = st.session_state.get("last_result")
     ctx = st.session_state.get("last_context")
@@ -386,18 +409,24 @@ def refresh_language(language: str, use_llm_polish: bool) -> None:
         return
 
     key = (language, bool(use_llm_polish))
-    if key in ctx["attempted"]:
-        return
-    ctx["attempted"].add(key)
-
-    if text_llm_skipped(result):
+    if key == ctx.get("active_output") or text_llm_skipped(result):
         return
 
-    with st.spinner("Treatment Agent is preparing advice..."):
-        out = get_treatment(ctx["vision"], ctx["weather"], language, use_llm_polish)
-    add_calls(out.get("calls"))
-    if out.get("cache_hit"):
+    outputs = ctx.setdefault("outputs", {})
+    if key in outputs:
+        out = outputs[key]
         add_skipped(1)
+    else:
+        with st.spinner(tr(language, "Preparing advice wording...", "Mashwaray ke alfaaz tayyar ho rahay hain...")):
+            out = get_treatment(ctx["vision"], ctx["weather"], language, use_llm_polish)
+        outputs[key] = out
+        add_calls(out.get("calls"))
+        if out.get("cache_hit"):
+            add_skipped(1)
+        ctx["treatment_logs"] += [
+            f"Treatment ({language}): {line}" for line in out.get("failover_log", [])
+        ]
+    ctx["active_output"] = key
 
     if language == "Roman Urdu":
         result["steps_ur"] = list(out.get("steps_ur", result["steps_ur"]))
@@ -408,9 +437,6 @@ def refresh_language(language: str, use_llm_polish: bool) -> None:
 
     result["treatment_provider"] = out.get("treatment_provider", result["treatment_provider"])
     ctx["polish_requested"] = bool(use_llm_polish)
-    ctx["treatment_logs"] += [
-        f"Treatment ({language}): {line}" for line in out.get("failover_log", [])
-    ]
     result["failover_log"] = compose_failover_log(ctx)
     refresh_summaries(result)
     st.session_state["last_steps"] = build_live_steps(result, ctx)
@@ -422,51 +448,90 @@ def refresh_language(language: str, use_llm_polish: bool) -> None:
 def main() -> None:
     inject_styles()
     init_state()
-    render_header()
+    language = render_header()
+    controls = render_controls(load_cities(), language)
 
-    cities = load_cities()
-    controls = render_controls([c["name"] for c in cities])
+    polish = bool(controls.get("use_llm_polish"))
+    city = controls.get("city_data") or {}
+    demo_id = controls.get("demo_case_id")
+    # Language and polish are NOT part of the signature, so toggling them never hides
+    # the report or triggers Vision/Weather again.
+    signature = (demo_id,) if demo_id else (
+        controls.get("fingerprint"), controls.get("crop"),
+        city.get("name"), city.get("lat"), city.get("lon"),
+    )
 
-    language = controls.get("language") or "English"
-    use_llm_polish = bool(controls.get("use_llm_polish"))
+    st.subheader(tr(language, "Analysis progress", "Jaanch ki pesh raft"))
+    progress = st.empty()
 
     if controls.get("analyze_clicked"):
-        demo_id = controls.get("demo_case_id")
-        uploaded_bytes = controls.get("uploaded_bytes")
-        if demo_id:
-            load_demo(demo_id)
-        elif uploaded_bytes:
-            try:
+        # Never show a previous result as if it belonged to the new input.
+        st.session_state["last_result"] = None
+        st.session_state["last_context"] = None
+        st.session_state["last_steps"] = initial_steps()
+        st.session_state["last_signature"] = signature
+        try:
+            if demo_id:
+                load_demo(demo_id)
+            elif controls.get("uploaded_bytes") and city:
                 run_live_analysis(
-                    uploaded_bytes,
-                    controls.get("crop") or "Wheat",
-                    find_city(cities, controls.get("city")),
+                    controls["uploaded_bytes"], controls.get("crop") or "Wheat",
+                    city, language, polish, progress,
+                )
+            else:
+                st.warning(tr(
                     language,
-                    use_llm_polish,
-                )
-            except Exception:
-                st.error(
-                    "Something went wrong while analyzing the photo. "
-                    "Please try again or use Demo Mode."
-                )
-        else:
-            st.warning("Please upload a leaf photo or pick a demo case, then click Analyze.")
+                    "Please upload a leaf photo or pick a demo, then click Analyze.",
+                    "Pehle patte ki tasveer upload karein ya demo chunein, phir check karein.",
+                ))
+        except Exception:
+            steps = st.session_state.get("last_steps") or initial_steps()
+            for step in steps:
+                if step.get("status") == "active":
+                    step["status"] = "error"
+                elif step.get("status") == "waiting":
+                    step["status"] = "skipped"
+            st.session_state["last_steps"] = steps
+            st.error(tr(
+                language,
+                "Analysis failed. Please try again or use Demo Mode.",
+                "Jaanch nakam hui. Dobara koshish karein ya Demo Mode istemal karein.",
+            ))
 
     result = st.session_state.get("last_result")
-    if isinstance(result, dict):
-        refresh_language(language, use_llm_polish)
-        result = st.session_state["last_result"]
-        render_agent_panel(
-            st.session_state.get("last_steps", []),
-            expanded=bool(result.get("api_failed")),
-        )
-        render_result_card(result, language)
-        st.caption(f"{OPEN_METEO_CREDIT} - https://open-meteo.com/")
+    stale = st.session_state.get("last_signature") != signature
+
+    if isinstance(result, dict) and stale:
+        render_agent_panel(initial_steps(), language, progress)
+        st.info(tr(
+            language,
+            "Inputs changed. Analyze again to see a report for the new selection.",
+            "Inputs badal gaye hain. Nayi report ke liye dobara jaanch karein.",
+        ))
+    elif isinstance(result, dict):
+        refresh_language(language, polish)
+        render_agent_panel(st.session_state.get("last_steps", []), language, progress)
+        render_result_card(st.session_state["last_result"], language)
     else:
-        st.info("Upload a leaf photo or choose a demo case, then click Analyze.")
+        render_agent_panel(
+            st.session_state.get("last_steps", []) if not stale else initial_steps(),
+            language, progress,
+        )
+        if not controls.get("analyze_clicked"):
+            st.info(tr(
+                language,
+                "Upload a leaf photo or choose a demo to start.",
+                "Patte ki tasveer upload karein ya demo chunein.",
+            ))
 
-    render_sidebar_stats(st.session_state["stats"])
-    render_footer()
+    render_technical_panel(
+        result if not stale else None,
+        st.session_state.get("last_steps", []) if not stale else [],
+        st.session_state["stats"],
+        language,
+    )
+    render_footer(language)
 
 
-main()
+if __name__ == "__main__":
+    main()
